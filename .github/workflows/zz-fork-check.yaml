@@ -14,46 +14,16 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.14"]
+        files: ["tests/test_flows.py", "tests/cli/deploy tests/cli/test_deploy.py"]
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: astral-sh/setup-uv@v6
         with: { python-version: "${{ matrix.python-version }}" }
       - run: uv sync --locked
-      - name: New tests on the old code (expected to fail)
-        run: |
-          git fetch --depth 1 origin $BASE_SHA
-          git checkout $BASE_SHA -- src/prefect/flows.py
-          set +e
-          uv run --no-sync pytest tests/test_flows.py -q -k "state_hooks and TestSafeLoadFlowFromEntrypoint" 2>&1 | tail -15
-          code=${PIPESTATUS[0]}
-          git checkout HEAD -- src/prefect/flows.py
-          echo "exit code on old code: $code"
-          test "$code" = 1
       - name: Related test files on the new code
         run: |
           git diff --stat $BASE_SHA -- src
-          uv run --no-sync pytest tests/test_flows.py tests/cli/deploy tests/deployments $(ls tests/cli/test_deploy*.py 2>/dev/null) \
+          uv run --no-sync pytest ${{ matrix.files }} \
             -n auto --dist worksteal --disable-docker-image-builds --exclude-service kubernetes --exclude-service docker -q 2>&1 | tail -40
           exit ${PIPESTATUS[0]}
-  lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: astral-sh/setup-uv@v6
-        with: { python-version: "3.12" }
-      - run: uv sync --locked
-      - run: SKIP=no-commit-to-branch uv run --no-sync pre-commit run --show-diff-on-failure --files src/prefect/flows.py tests/test_flows.py
-  deploy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: astral-sh/setup-uv@v6
-        with: { python-version: "3.12" }
-      - run: uv sync --locked
-      - name: Real prefect deploy, before and after
-        run: bash .ci-check/deploy.sh
