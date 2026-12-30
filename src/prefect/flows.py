@@ -3484,12 +3484,17 @@ def safe_load_flow_from_entrypoint(entrypoint: str) -> Optional[Flow[P, Any]]:
     return obj
 
 
+_STATE_HOOK_ARGUMENTS = frozenset(
+    {"on_completion", "on_failure", "on_cancellation", "on_crashed", "on_running"}
+)
+
+
 def _sanitize_and_load_flow(
     func_def: Union[ast.FunctionDef, ast.AsyncFunctionDef], namespace: dict[str, Any]
 ) -> Optional[Flow[P, Any]]:
     """
-    Attempt to load a flow from the function definition after sanitizing the annotations
-    and defaults that can't be compiled.
+    Attempt to load a flow from the function definition after sanitizing the annotations,
+    defaults, and state hooks that can't be evaluated.
 
     Args:
         func_def: the function definition
@@ -3497,7 +3502,7 @@ def _sanitize_and_load_flow(
 
     Returns:
         The loaded function or None if the function can't be loaded
-        after sanitizing the annotations and defaults.
+        after sanitizing the annotations, defaults, and state hooks.
     """
     args = func_def.args.posonlyargs + func_def.args.args + func_def.args.kwonlyargs
     if func_def.args.vararg:
@@ -3538,6 +3543,14 @@ def _sanitize_and_load_flow(
 
     func_def.args.defaults = [bind_default(d) for d in func_def.args.defaults]
     func_def.args.kw_defaults = [bind_default(d) for d in func_def.args.kw_defaults]
+
+    # State hooks only run with the real flow, so unavailable hooks fall back to
+    # None. Other decorator arguments, such as the name, must still evaluate.
+    for decorator in func_def.decorator_list:
+        if isinstance(decorator, ast.Call):
+            for keyword in decorator.keywords:
+                if keyword.arg in _STATE_HOOK_ARGUMENTS:
+                    keyword.value = bind_default(keyword.value)
 
     def check_return_annotation(fn: Callable[..., Any]) -> Callable[..., Any]:
         if func_def.returns is None:

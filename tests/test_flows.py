@@ -6237,6 +6237,66 @@ class TestSafeLoadFlowFromEntrypoint:
             values = await values
         assert values == (None, ["y"], ["z"], ["y", "z"])
 
+    @pytest.mark.parametrize(
+        "hook",
+        ["on_completion", "on_failure", "on_cancellation", "on_crashed", "on_running"],
+    )
+    @pytest.mark.parametrize("hooks", ["[missing]", "[make_hook('alert')]"])
+    def test_unavailable_state_hooks(self, tmp_path: Path, hook: str, hooks: str):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                f"""
+                from prefect import flow
+                from missing_dependency import missing
+
+                def make_hook(message):
+                    return missing(message)
+
+                @flow(name="custom-name", retries=2, {hook}={hooks})
+                def sample(x: str = "value"):
+                    return x
+                """
+            )
+        )
+        entrypoint = f"{path}:sample"
+
+        result = load_flow_from_entrypoint(entrypoint)
+
+        assert result.name == "custom-name"
+        assert result.retries == 2
+        assert getattr(result, f"{hook}_hooks") == []
+        assert result.parameters.properties["x"]["default"] == "value"
+        assert result.fn() == "value"
+
+        # Running the flow still requires its hooks
+        with pytest.raises(ScriptError):
+            load_flow_from_entrypoint(entrypoint, use_placeholder_flow=False)
+
+    def test_keeps_available_state_hooks(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                def notify(flow, flow_run, state):
+                    pass
+
+                @flow(on_completion=[notify], on_failure=[missing])
+                def sample():
+                    pass
+                """
+            )
+        )
+
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+
+        assert result is not None
+        assert [hook.__name__ for hook in result.on_completion_hooks] == ["notify"]
+        assert result.on_failure_hooks == []
+
     def test_flow_not_found(self, tmp_path: Path):
         source_code = dedent(
             """
