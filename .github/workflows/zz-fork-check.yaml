@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.14"]
-        files: ["tests/test_flows.py", "tests/cli/deploy tests/cli/test_deploy.py"]
+        files: ["tests/test_flows.py", "tests/cli/deploy tests/cli/test_deploy.py", "tests/runner/test__hook_runner.py tests/runner/test__workspace_hook_runner.py"]
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -27,6 +27,14 @@ jobs:
           git fetch -q --depth 1 origin $BASE_SHA
           git diff --stat $BASE_SHA -- src
           OPTS="-n auto --dist worksteal --disable-docker-image-builds --exclude-service kubernetes --exclude-service docker -q"
+          if [ "${{ matrix.files }}" = "tests/test_flows.py" ]; then
+            git checkout $BASE_SHA -- src/prefect/flows.py
+            uv run --no-sync pytest tests/test_flows.py tests/runner/test__hook_runner.py -q -k "state_hooks or unavailable_hook" 2>&1 | tail -16
+            before=${PIPESTATUS[0]}
+            git checkout HEAD -- src/prefect/flows.py
+            echo "exit code on old code: $before"
+            test "$before" = 1 || exit 1
+          fi
           uv run --no-sync pytest ${{ matrix.files }} -m "not windows" $OPTS > /tmp/new.log 2>&1
           code=$?
           tail -40 /tmp/new.log
@@ -37,3 +45,24 @@ jobs:
             uv run --no-sync pytest ${{ matrix.files }} -m "not windows" --lf $OPTS 2>&1 | tail -30
           fi
           exit $code
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12" }
+      - run: uv sync --locked
+      - run: SKIP=no-commit-to-branch uv run --no-sync pre-commit run --show-diff-on-failure --files src/prefect/flows.py tests/test_flows.py tests/runner/test__hook_runner.py
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12" }
+      - run: uv sync --locked
+      - name: Real prefect deploy, before and after
+        run: bash .ci-check/deploy.sh
