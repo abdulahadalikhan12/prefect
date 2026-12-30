@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from prefect import flows as flows_mod
-from prefect.flows import load_flow_from_flow_run
+from prefect.flows import load_flow_from_entrypoint, load_flow_from_flow_run
 from prefect.runner._hook_runner import HookRunner, _run_hooks
 
 pytestmark = pytest.mark.clear_db
@@ -339,6 +339,27 @@ class TestRunnerResolveFlowForHooksRegression:
                 await runner.run_crashed_hooks(flow_run, state)
 
         assert "on_crashed hooks" in caplog.text
+
+
+async def test_unavailable_hook_is_reported(tmp_path, caplog):
+    """A placeholder flow must not silently drop hooks that need a missing import."""
+    path = tmp_path / "flow.py"
+    path.write_text(
+        "from prefect import flow\n"
+        "from missing_dependency import notify\n\n"
+        "@flow(on_crashed=[notify])\n"
+        "def sample():\n"
+        "    pass\n"
+    )
+    resolve_flow = AsyncMock(return_value=load_flow_from_entrypoint(f"{path}:sample"))
+    state = _make_state(name="Crashed", is_crashed=True)
+
+    with caplog.at_level(logging.ERROR, logger="prefect.flow_runs"):
+        await HookRunner(resolve_flow=resolve_flow).run_crashed_hooks(
+            _make_flow_run(), state
+        )
+
+    assert "`on_crashed` hooks could not be loaded" in caplog.text
 
 
 class TestCancellationHooksWithClientInjector:
