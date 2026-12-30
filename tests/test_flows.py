@@ -6265,7 +6265,9 @@ class TestSafeLoadFlowFromEntrypoint:
 
         assert result.name == "custom-name"
         assert result.retries == 2
-        assert getattr(result, f"{hook}_hooks") == []
+        [unavailable_hook] = getattr(result, f"{hook}_hooks")
+        with pytest.raises(RuntimeError, match=f"`{hook}` hooks could not be loaded"):
+            unavailable_hook(result, None, None)
         assert result.parameters.properties["x"]["default"] == "value"
         assert result.fn() == "value"
 
@@ -6295,7 +6297,7 @@ class TestSafeLoadFlowFromEntrypoint:
 
         assert result is not None
         assert [hook.__name__ for hook in result.on_completion_hooks] == ["notify"]
-        assert result.on_failure_hooks == []
+        assert len(result.on_failure_hooks) == 1
 
     def test_flow_not_found(self, tmp_path: Path):
         source_code = dedent(

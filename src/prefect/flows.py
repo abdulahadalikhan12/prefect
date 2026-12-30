@@ -3489,6 +3489,32 @@ _STATE_HOOK_ARGUMENTS = frozenset(
 )
 
 
+def _evaluate_state_hooks(
+    argument: str, hooks: ast.expr, namespace: dict[str, Any]
+) -> Any:
+    """
+    Evaluate the state hooks passed to a flow decorator.
+
+    Unavailable hooks are replaced by one that raises when it is called, so the flow
+    can be loaded but a process that runs its hooks still reports the error.
+
+    Args:
+        argument: the decorator argument the hooks are passed to
+        hooks: the expression to evaluate
+        namespace: the namespace to evaluate the expression in
+    """
+    try:
+        return eval(compile(ast.Expression(hooks), "<ast>", "eval"), namespace)
+    except Exception as e:
+        logger.debug("Failed to evaluate `%s` hooks: %s", argument, e)
+        error = e
+
+    def unavailable_hook(flow: Any, flow_run: Any, state: Any) -> None:
+        raise RuntimeError(f"The `{argument}` hooks could not be loaded") from error
+
+    return [unavailable_hook]
+
+
 def _sanitize_and_load_flow(
     func_def: Union[ast.FunctionDef, ast.AsyncFunctionDef], namespace: dict[str, Any]
 ) -> Optional[Flow[P, Any]]:
@@ -3544,13 +3570,22 @@ def _sanitize_and_load_flow(
     func_def.args.defaults = [bind_default(d) for d in func_def.args.defaults]
     func_def.args.kw_defaults = [bind_default(d) for d in func_def.args.kw_defaults]
 
-    # State hooks only run with the real flow, so unavailable hooks fall back to
-    # None. Other decorator arguments, such as the name, must still evaluate.
+    # State hooks can be unavailable too. Other decorator arguments, such as the
+    # name, must still evaluate.
     for decorator in func_def.decorator_list:
-        if isinstance(decorator, ast.Call):
-            for keyword in decorator.keywords:
-                if keyword.arg in _STATE_HOOK_ARGUMENTS:
-                    keyword.value = bind_default(keyword.value)
+        if not isinstance(decorator, ast.Call):
+            continue
+        for keyword in decorator.keywords:
+            if keyword.arg in _STATE_HOOK_ARGUMENTS:
+                hooks = keyword.value
+                name = f"__prefect_hooks_{uuid.uuid4().hex}"
+                bindings[name] = partial(
+                    _evaluate_state_hooks, keyword.arg, hooks, namespace
+                )
+                factory = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), hooks)
+                keyword.value = ast.copy_location(
+                    ast.Call(func=factory, args=[], keywords=[]), hooks
+                )
 
     def check_return_annotation(fn: Callable[..., Any]) -> Callable[..., Any]:
         if func_def.returns is None:
