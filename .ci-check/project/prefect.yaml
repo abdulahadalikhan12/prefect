@@ -1,0 +1,5 @@
+deployments:
+  - name: test-deployment
+    entrypoint: test_flow.py:test_flow
+    work_pool:
+      name: process-pool
