@@ -23,7 +23,17 @@ jobs:
       - run: uv sync --locked
       - name: Related test files on the new code
         run: |
+          set +e
+          git fetch -q --depth 1 origin $BASE_SHA
           git diff --stat $BASE_SHA -- src
-          uv run --no-sync pytest ${{ matrix.files }} \
-            -n auto --dist worksteal --disable-docker-image-builds --exclude-service kubernetes --exclude-service docker -q 2>&1 | tail -40
-          exit ${PIPESTATUS[0]}
+          OPTS="-n auto --dist worksteal --disable-docker-image-builds --exclude-service kubernetes --exclude-service docker -q"
+          uv run --no-sync pytest ${{ matrix.files }} -m "not windows" $OPTS > /tmp/new.log 2>&1
+          code=$?
+          tail -40 /tmp/new.log
+          echo "exit code on new code: $code"
+          if [ "$code" != 0 ]; then
+            echo "=== the same failures on the old code"
+            git checkout $BASE_SHA -- src/prefect/flows.py
+            uv run --no-sync pytest ${{ matrix.files }} -m "not windows" --lf $OPTS 2>&1 | tail -30
+          fi
+          exit $code
